@@ -8,8 +8,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import com.kami.app.core.AgentConfig
+import com.kami.app.core.AgentEngine
+import com.kami.app.core.TurnInput
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,8 +20,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** One user turn's final output: the prose answer plus accumulated reasoning. */
-data class TurnReply(val text: String, val thinking: String?)
+typealias TurnReply = com.kami.app.core.TurnReply
 
 /**
  * The on-device agent brain: a minimal OpenAI-compatible chat-completions
@@ -105,14 +107,6 @@ object AgentClient {
         JSONArray("[]")
     }
 
-    /**
-     * One user turn of session [sessionId]: appends to its [history] and
-     * runs the tool-calling loop with no step cap until the model answers
-     * in prose (the only bounds are the per-result size budget and
-     * cancellation — the user can force-stop at any time). [onEvent]
-     * reports tool activity for the transcript. Suspend so the loop
-     * honours cancellation (overlay force-stop) between steps.
-     */
     suspend fun turn(
         sessionId: String,
         context: Context,
@@ -121,106 +115,51 @@ object AgentClient {
         attachments: List<AttachmentPayload> = emptyList(),
         onEvent: (String) -> Unit,
     ): TurnReply {
-        val thinkings = mutableListOf<String>()
-        val hasImages = attachments.any { it.imageB64 != null }
-        history.put(
-            JSONObject().put("role", "user").put("content", Attachments.buildContent(userText, attachments)),
-        )
-        var firstCall = true
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val resp = try {
-                postChat(sessionId, history, disabledToolNames(context))
-            } catch (t: IOException) {
-                // Multimodal parts rejected (text-only model): resend the same
-                // user message once with attachments downgraded to text.
-                if (firstCall && hasImages) {
-                    history.getJSONObject(history.length() - 1)
-                        .put("content", Attachments.fallbackText(userText, attachments))
-                    postChat(sessionId, history, disabledToolNames(context))
-                } else {
-                    throw t
-                }
-            }
-            firstCall = false
-            val msg = resp.getJSONArray("choices").getJSONObject(0).getJSONObject("message")
-            val reasoning = msg.optString("reasoning_content")
-            if (reasoning.isNotBlank()) thinkings.add(reasoning.trim())
-            val toolCalls = msg.optJSONArray("tool_calls")
-            if (toolCalls == null || toolCalls.length() == 0) {
-                val content = msg.optString("content")
-                history.put(JSONObject().put("role", "assistant").put("content", content))
-                return TurnReply(
-                    content.ifBlank { L10n.s("（空回复）", "(empty reply)") },
-                    thinkings.joinToString("\n\n").ifBlank { null },
-                )
-            }
-            // Assistant tool-call message must go back verbatim before results.
-            history.put(msg)
-            for (i in 0 until toolCalls.length()) {
-                val tc = toolCalls.getJSONObject(i)
-                val fn = tc.getJSONObject("function")
-                val name = fn.getString("name")
-                val args = fn.optString("arguments").ifBlank { "{}" }
-                onEvent("$name($args)")
-                val result = try {
-                    executeTool(sessionId, context, name, args)
-                } catch (t: Throwable) {
-                    "工具执行异常：$t"
-                }
-                onEvent("→ " + result.take(150))
-                history.put(
-                    JSONObject()
-                        .put("role", "tool")
-                        .put("tool_call_id", tc.getString("id"))
-                        .put("content", result.take(MAX_TOOL_RESULT)),
-                )
-            }
+        val config = object : AgentConfig {
+            override fun model(): String = ModelStore.current(context).model
+            override fun systemContent(): Any = AgentClient.systemContent()
+            override fun schemas(disabled: Set<String>): JSONArray = toolSchemas(disabled)
+            override fun disabledTools(): Set<String> = disabledToolNames(context)
+            override fun post(body: JSONObject): JSONObject = postChat(sessionId, body)
+            override fun executeTool(name: String, args: JSONObject): String =
+                executeTool(sessionId, context, name, args.toString())
+            override fun isActive(): Boolean = currentCoroutineContext().isActive
+            override fun emptyReply(): String = L10n.s("（空回复）", "(empty reply)")
+            override val maxHistoryMessages: Int = Int.MAX_VALUE
         }
+        val input = if (attachments.isEmpty()) {
+            TurnInput(userText)
+        } else {
+            TurnInput(
+                Attachments.buildContent(userText, attachments),
+                Attachments.fallbackText(userText, attachments),
+            )
+        }
+        return AgentEngine(config).turn(history, input, onEvent)
     }
 
     /** POST via the active endpoint ([ModelStore]); pooled-JWT mode also
      *  refetches the token once on 401/403/409. */
-    private fun postChat(
-        session: String,
-        history: JSONArray,
-        disabled: Set<String>,
-    ): JSONObject {
+    private fun postChat(session: String, body: JSONObject): JSONObject {
         val cfg = ModelStore.current(AppContextHolder.get())
-        val pooled = cfg.key.isBlank() // madmodel mode: key comes from the JWT pool
+        val pooled = cfg.key.isBlank()
         val key = if (pooled) JwtKeyPool.acquire("chat:$session") else cfg.key
-        val first = send(cfg, key, history, disabled)
+        val prepared = ModelCatalog.applyTo(body, cfg.model)
+        val first = send(cfg, key, prepared)
         if (first.code in 200..299) return first.body
         if (first.code !in setOf(401, 403, 409)) {
             throw IOException("HTTP ${first.code}: ${first.text.take(300)}")
         }
         if (!pooled) throw IOException("HTTP ${first.code}: ${first.text.take(300)}")
         JwtKeyPool.drop("chat:$session")
-        val refreshed = send(cfg, JwtKeyPool.acquire("chat:$session"), history, disabled)
+        val refreshed = send(cfg, JwtKeyPool.acquire("chat:$session"), prepared)
         if (refreshed.code !in 200..299) {
             throw IOException("HTTP ${refreshed.code}: ${refreshed.text.take(300)}")
         }
         return refreshed.body
     }
 
-    private fun send(
-        cfg: KamiEndpoint,
-        key: String,
-        history: JSONArray,
-        disabled: Set<String>,
-    ): SendResult {
-        val msgs = JSONArray().put(
-            JSONObject().put("role", "system").put("content", systemContent()),
-        )
-        for (i in 0 until history.length()) msgs.put(history.getJSONObject(i))
-        val body = ModelCatalog.applyTo(
-            JSONObject()
-                .put("model", cfg.model)
-                .put("messages", msgs)
-                .put("tools", toolSchemas(disabled)),
-            cfg.model,
-        )
-
+    private fun send(cfg: KamiEndpoint, key: String, body: JSONObject): SendResult {
         val conn = URL(cfg.base.trimEnd('/') + "/chat/completions")
             .openConnection() as HttpURLConnection
         liveConns.add(conn)

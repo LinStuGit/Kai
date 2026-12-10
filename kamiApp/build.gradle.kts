@@ -58,6 +58,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":kamiCore"))
     // JVM unit tests (run by 'Kami App' workflow): kotlin-test assertions +
     // a real org.json so JSONObject/JSONArray behave like on-device.
     testImplementation("junit:junit:4.13.2")

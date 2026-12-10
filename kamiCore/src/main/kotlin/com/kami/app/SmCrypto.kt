@@ -15,7 +15,7 @@ import javax.crypto.spec.SecretKeySpec
  *   prefix — byte-identical to `sm-crypto doEncrypt(mode=1)` and to what the
  *   PC madmodel_router sends ("04" + gmssl CryptSM2.encrypt().hex()).
  */
-internal object SmCrypto {
+object SmCrypto {
 
     // ============================== SM3 ==============================
 

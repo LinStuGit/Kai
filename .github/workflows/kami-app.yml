@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - 'kamiApp/**'
+      - 'kamiCore/**'
+      - 'kamiPc/**'
       - 'androidApp/**'
       - 'composeApp/**'
       - 'gradle/libs.versions.toml'
@@ -39,8 +41,8 @@ jobs:
           echo "d56f5187479451eabf01fb78af6dfcb131a6481e" >> "$ANDROID_HOME/licenses/android-sdk-license"
           echo "24333f8a63b6825ea9c5514f83c2829b004d1fee" >> "$ANDROID_HOME/licenses/android-sdk-license"
           echo "d975f7516f57d659f0688f2961537faf0133c0bb"  > "$ANDROID_HOME/licenses/android-preview-license"
-      - name: Unit tests (kamiApp)
-        run: bash ./gradlew :kamiApp:testDebugUnitTest --stacktrace
+      - name: Unit tests (kamiCore + kamiApp)
+        run: bash ./gradlew :kamiCore:test :kamiApp:testDebugUnitTest --stacktrace
       - name: Build APKs (mini console + full Kai)
         run: bash ./gradlew :kamiApp:assembleDebug :androidApp:assembleFossDebug --stacktrace
       - name: Upload kamiApp APK Artifact
@@ -53,3 +55,26 @@ jobs:
         with:
           name: Kai-foss-debug-apk
           path: androidApp/build/outputs/apk/foss/debug/androidApp-foss-debug.apk
+
+  pc:
+    name: Build Kami Console PC
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Set execution flag for gradlew
+        run: chmod +x gradlew
+      - name: Test shared core and PC adapter
+        run: bash ./gradlew :kamiCore:test :kamiPc:test --stacktrace
+      - name: Build PC distribution
+        run: bash ./gradlew :kamiPc:installDist --stacktrace
+      - name: Upload Kami Console PC Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kami-Console-PC
+          path: kamiPc/build/install/kamiPc

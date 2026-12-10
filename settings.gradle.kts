@@ -28,7 +28,6 @@ dependencyResolutionManagement {
     }
 }
 
-include(":composeApp")
-include(":androidApp")
-include(":screenshotTests")
+include(":kamiCore")
 include(":kamiApp")
+include(":kamiPc")
