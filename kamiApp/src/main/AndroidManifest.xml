@@ -171,6 +171,26 @@
                 android:value="Optional watchdog: keep the process alive so scheduled reminders fire reliably" />
         </service>
 
+        <!-- Phone bridge: lightweight MQTT event source for the ShiritaiBot plugin.
+             exported so an elevated shell can start it for testing; configuration
+             is passed via intent extras and persisted in SharedPreferences. -->
+        <service
+            android:name=".phonebridge.PhoneBridgeService"
+            android:exported="true"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Low-power MQTT event source: publishes phone events and executes on-demand RPC for ShiritaiBot" />
+        </service>
+
+        <receiver
+            android:name=".phonebridge.PhoneBridgeBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
         <!-- ADB-Keyboard-style IME for agent text input (non-ASCII) -->
         <service
             android:name=".AdbKeyboardService"
